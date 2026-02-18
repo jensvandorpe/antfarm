@@ -182,7 +182,10 @@ steps:
       1. Read progress-{{run_id}}.txt — especially the Codebase Patterns section
       2. Pull latest on the branch
       3. Implement this story only
-      4. Write tests for this story's functionality
+      4. Write tests for this story's functionality.
+         MANDATORY: All tests MUST follow the Arrange, Act & Assert (AAA) pattern.
+         Use explicit `// Arrange`, `// Act`, and `// Assert` comments to separate each section.
+         If Arrange is trivial or empty, use `// Act & Assert` combined.
       5. Run typecheck / build
       6. Run tests to confirm they pass
       7. Commit: feat: {{current_story_id}} - {{current_story_title}}

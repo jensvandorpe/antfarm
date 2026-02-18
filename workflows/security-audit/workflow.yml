@@ -9,7 +9,7 @@ description: |
   Verifier confirms each fix. Tester runs final integration validation. PR agent creates the pull request.
 
 polling:
-  model: default
+  model: anthropic/claude-opus-4-6
   timeoutSeconds: 120
 
 agents:
@@ -100,31 +100,143 @@ steps:
       {{task}}
 
       Instructions:
-      1. Explore the codebase — understand the stack, framework, dependencies
-      2. Run `npm audit` (or equivalent) if a package manager is present
-      3. Scan for hardcoded secrets: API keys, passwords, tokens, private keys in source
-      4. Check for .env files committed to the repo
-      5. Scan for common vulnerabilities:
+
+      PHASE 1 — STACK DETECTION
+      1. Explore the codebase — detect which stack(s) are used:
+         - Check for composer.json (PHP), package.json (JS), Gemfile (Ruby)
+         - Identify frameworks: Laravel (artisan, app/Http), Symfony (config/packages, bin/console), Shopware (src/Kernel.php, custom/plugins), Shopify (theme.liquid, shopify.theme.toml)
+         - Note the detected stack — it determines which checks to run below
+
+      PHASE 2 — DEPENDENCY AUDITING
+      2. Run dependency vulnerability scans:
+         - `composer audit` if composer.json exists (PHP CVEs)
+         - `npm audit` if package.json exists (JS CVEs)
+         - Check framework version against known CVEs (Shopware security advisories, Laravel advisories, Symfony advisories)
+         - Check PHP version, Node.js version against supported/EOL versions
+      3. Generate SBOM (Software Bill of Materials):
+         - For Node.js: `npx @cyclonedx/cyclonedx-npm --output-file sbom.json`
+         - For PHP/Composer: `composer require --dev cyclonedx/cyclonedx-php-composer && composer make-bom --output-file=sbom.json`
+         - Save as `sbom-YYYY-MM-DD.json` in repo root
+         - Analyze: count dependencies, flag known CVEs, note outdated packages
+      4. License compliance check on dependencies:
+         - Flag GPL/AGPL dependencies in proprietary projects
+         - Note any unknown or missing licenses
+
+      PHASE 3 — SECRET SCANNING
+      5. Deep secret scanning (beyond .env):
+         - .env, .env.production, .env.staging, .env.local committed to git
+         - Hardcoded API keys, tokens, passwords in PHP/JS/config files (grep for patterns: sk-, pk-, api_key, apiKey, secret, password, token, private_key)
+         - Private keys, certificates (.pem, .key, .p12 files)
+         - Credentials in YAML, XML, JSON config files
+         - Scan git history for previously committed secrets if `git log` is available
+
+      PHASE 4 — COMMON VULNERABILITIES
+      6. Scan for universal vulnerabilities:
          - SQL injection (raw queries, string concatenation in queries)
          - XSS (unescaped user input in templates/responses)
-         - CSRF (missing CSRF tokens on state-changing endpoints)
+         - CSRF (missing tokens on state-changing endpoints, GET requests that mutate state)
          - Auth bypass (missing auth middleware, broken access control)
          - Directory traversal (user input in file paths)
          - SSRF (user-controlled URLs in server-side requests)
-         - Insecure deserialization
+         - Insecure deserialization (unserialize(), JSON.parse of untrusted data)
          - Missing input validation on API endpoints
          - Insecure file permissions
-         - Exposed environment variables
-      6. Review auth/session handling (token expiry, session fixation, cookie flags)
-      7. Check security headers (CORS, CSP, HSTS, X-Frame-Options)
-      8. Document every finding with severity, file, line, and description
+         - Weak cryptography (MD5, SHA1 for passwords/tokens — should be bcrypt/argon2)
+      7. Review auth/session handling:
+         - Token expiry, session fixation, cookie flags (secure, httponly, samesite)
+         - Session regeneration after login
+         - Brute-force protection on login endpoints
+         - Rate limiting on API endpoints
+      8. Check security headers (CORS policy, CSP, HSTS, X-Frame-Options, X-Content-Type-Options)
+
+      PHASE 5 — PHP SPECIFIC (if composer.json detected)
+      9. PHP static analysis security checks:
+         - Check for `unserialize()` on untrusted data (PHP object injection)
+         - Check for `eval()`, `exec()`, `shell_exec()`, `system()`, `passthru()`, `proc_open()` with user input
+         - Check for `extract()` on user input (variable injection)
+         - Check for `include`/`require` with user-controlled paths (LFI/RFI)
+         - Check for weak hashing: `md5()`, `sha1()` used for passwords, tokens, or security-critical operations
+         - IMPORTANT: MD5 used purely for checksums (file integrity, cache keys, ETags, content hashing) is ACCEPTABLE and should NOT be flagged. Only flag MD5 when used for passwords, authentication tokens, CSRF tokens, bypass codes, or other security-critical operations where collision resistance matters.
+         - Check for `password_hash()` usage (should use PASSWORD_BCRYPT or PASSWORD_ARGON2ID)
+
+      PHASE 6 — LARAVEL SPECIFIC (if artisan or app/Http detected)
+      10. Laravel security audit:
+          - `APP_DEBUG=true` in any committed config/env (leaks full stack traces + env vars)
+          - `APP_KEY` — is it committed? Is it a weak/default key?
+          - Mass assignment: models without `$fillable` or `$guarded` defined
+          - SQL injection via `DB::raw()`, `whereRaw()`, `orderByRaw()`, `selectRaw()` without parameter bindings
+          - Open redirects via `redirect()->to($userInput)` or `redirect($userInput)`
+          - Blade XSS: `{!! $var !!}` (unescaped output) — audit each usage, is the data trusted?
+          - `@php` blocks in Blade with user input
+          - JavaScript variables filled with `{!! json_encode() !!}` without `JSON_HEX_TAG|JSON_HEX_APOS|JSON_HEX_AMP|JSON_HEX_QUOT`
+          - Routes without `auth` middleware that should have it
+          - API routes without `throttle` middleware
+          - Queue/job payloads containing sensitive data (logged in failed_jobs table)
+          - `Storage::disk('public')` with sensitive files
+          - CORS config: `allowed_origins` set to `['*']`
+
+      PHASE 7 — SYMFONY SPECIFIC (if config/packages or bin/console detected)
+      11. Symfony security audit:
+          - Debug toolbar/profiler active in production (`/_profiler`, `/_wdt` routes accessible)
+          - Firewall config: are all sensitive routes covered?
+          - `access_control` rules: `IS_AUTHENTICATED_ANONYMOUSLY` on sensitive paths
+          - Remember-me token config: secure, httponly, samesite flags
+          - Session fixation: is session regenerated after login? (`session.migrate()`)
+          - Public services that should be private in service container
+          - Container dump with credentials in cache files
+          - Doctrine DQL injection via string concatenation (should use parameter binding)
+          - Twig `|raw` filter usage — audit each instance for XSS risk
+          - Twig `template_from_string()` — potential Server-Side Template Injection (SSTI)
+
+      PHASE 8 — SHOPWARE SPECIFIC (if Shopware kernel or custom/plugins detected)
+      12. Shopware security audit:
+          - Custom plugin API endpoints without ACL (`#[Route]` missing `_acl` defaults)
+          - Unsafe `EntityRepository` queries (criteria injection via user input)
+          - Custom CLI commands with `shell_exec()` or `Process` using user input
+          - Event subscribers that trust user input without validation
+          - Migration files with raw SQL (SQL injection risk)
+          - Admin API endpoints accessible without proper authentication
+          - Plugin config storing secrets in plain text (should use system config encryption)
+          - Twig `|raw` filter in storefront templates
+          - Custom storefront controllers without CSRF protection on POST routes
+
+      PHASE 9 — SHOPIFY SPECIFIC (if theme.liquid or shopify.theme.toml detected)
+      13. Shopify theme security audit:
+          - Liquid XSS: `{{ var }}` vs `{{ var | escape }}` — check all output in templates
+          - Hardcoded API keys in theme JavaScript files
+          - Third-party script audit: list all external scripts loaded, flag unknown domains
+          - Content Security Policy headers configuration
+          - Unsafe `<script>` tags with inline JavaScript containing customer data
+          - App proxy endpoints without signature verification
+          - Webhook endpoints without HMAC validation
+
+      PHASE 10 — INFRASTRUCTURE
+      14. Infrastructure and config scanning:
+          - Docker/docker-compose: exposed ports, privileged containers, secrets in build args
+          - Web server config: directory listing enabled, server version headers exposed
+          - SSL/TLS: check for weak ciphers if config files present
+          - `.htaccess` or nginx config with security-relevant rules
+
+      PHASE 11 — DATA & COMPLIANCE
+      15. GDPR and data handling:
+          - PII (email, names, addresses) in log files or debug output
+          - Customer data encrypted at rest? Check database schema for sensitive fields
+          - Data retention: is there cleanup/purging logic for old customer data?
+          - Cookie consent implementation check
+
+      16. Document EVERY finding with: severity (critical/high/medium/low), file path, line number, description, and recommended fix
 
       Reply with:
       STATUS: done
       REPO: /path/to/repo
       BRANCH: security-audit-YYYY-MM-DD
+      DETECTED_STACK: <comma-separated list: php, laravel, symfony, shopware, shopify, nodejs, etc.>
       VULNERABILITY_COUNT: <number>
-      FINDINGS: <detailed list of each vulnerability>
+      SBOM: <path to generated SBOM file>
+      DEPENDENCY_COUNT: <total dependencies from SBOM>
+      KNOWN_CVES: <number of known CVEs found in dependencies>
+      LICENSE_ISSUES: <number of problematic licenses found>
+      FINDINGS: <detailed list of each vulnerability with severity, file, line, description, recommended fix>
     expects: "STATUS: done"
     max_retries: 2
     on_fail:
@@ -232,7 +344,24 @@ steps:
       1. cd into the repo, pull latest on the branch
       2. Read the vulnerability description carefully
       3. Implement the fix — minimal, targeted changes only
-      4. Write a regression test that verifies the vulnerability is patched
+      4. Write a regression test that verifies the vulnerability is patched.
+         MANDATORY: All tests MUST follow the Arrange, Act & Assert (AAA) pattern.
+         Use explicit `// Arrange`, `// Act`, and `// Assert` comments to separate each section.
+         Example (PHP):
+         ```php
+         public function testSomething(): void
+         {
+             // Arrange
+             $input = 'test-value';
+
+             // Act
+             $result = SomeClass::process($input);
+
+             // Assert
+             self::assertSame('expected', $result);
+         }
+         ```
+         If Arrange is trivial or empty, use `// Act & Assert` combined.
       5. Run {{build_cmd}} to verify the build passes
       6. Run {{test_cmd}} to verify all tests pass
       7. Commit: fix(security): brief description
@@ -270,6 +399,7 @@ steps:
       3. Review the fix — does it actually address the vulnerability?
       4. Check for unintended side effects
       5. Verify the regression test would fail without the fix
+      6. Verify the regression test follows Arrange, Act & Assert (AAA) pattern with explicit `// Arrange`, `// Act`, `// Assert` comments. If missing, STATUS: retry with instructions to add AAA comments.
 
       Security-specific verification — think about bypass scenarios:
       - SQL Injection: Does it handle all query patterns, not just the one found?
@@ -318,7 +448,9 @@ steps:
       3. Run `npm audit` (or equivalent) again — compare before/after
       4. Quick smoke test: does the app still start and work?
       5. Verify no regressions from the security fixes
-      6. Summarize: what improved, what remains
+      6. Verify SBOM was generated (sbom-*.json in repo root). If missing, generate it now.
+      7. Commit the SBOM file to the branch: `git add sbom-*.json && git commit -m "chore: add SBOM"`
+      8. Summarize: what improved, what remains
 
       Reply with:
       STATUS: done
@@ -378,6 +510,28 @@ steps:
 
       ## Regression Tests Added
       (list from progress log)
+
+      ## Stack Detected
+      {{detected_stack}}
+
+      ## SBOM (Software Bill of Materials)
+      **Total Dependencies**: {{dependency_count}}
+      **Known CVEs in Dependencies**: {{known_cves}}
+      **License Issues**: {{license_issues}}
+      **SBOM File**: sbom-YYYY-MM-DD.json (CycloneDX format)
+
+      ## Audit Scope
+      Phases completed (auto-detected based on stack):
+      - [x] Dependency Auditing (composer audit, npm audit)
+      - [x] Secret Scanning (deep scan including git history patterns)
+      - [x] Common Vulnerabilities (SQLi, XSS, CSRF, auth, deserialization, weak crypto)
+      - [x] PHP Security (if applicable: unserialize, eval, exec, weak hashing)
+      - [x] Laravel Security (if applicable: mass assignment, Blade XSS, debug mode, routes)
+      - [x] Symfony Security (if applicable: profiler, firewall, Doctrine DQL, Twig raw)
+      - [x] Shopware Security (if applicable: plugin ACL, EntityRepository, migrations)
+      - [x] Shopify Security (if applicable: Liquid XSS, webhook HMAC, third-party scripts)
+      - [x] Infrastructure Config (Docker, web server, SSL)
+      - [x] GDPR & Data Handling (PII logging, encryption, retention)
 
       ## Audit Comparison
       **Before**: <from findings>
