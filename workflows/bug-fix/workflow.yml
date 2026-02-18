@@ -186,7 +186,10 @@ steps:
       Instructions:
       1. cd into the repo, checkout the branch
       2. Implement the fix based on the root cause and fix approach
-      3. Write a regression test that would have caught this bug
+      3. Write a regression test that would have caught this bug.
+         MANDATORY: All tests MUST follow the Arrange, Act & Assert (AAA) pattern.
+         Use explicit `// Arrange`, `// Act`, and `// Assert` comments to separate each section.
+         If Arrange is trivial or empty, use `// Act & Assert` combined.
       4. Run {{build_cmd}} to verify the build passes
       5. Run {{test_cmd}} to verify all tests pass
       6. Commit: fix: brief description of the fix
