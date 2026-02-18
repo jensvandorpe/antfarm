@@ -224,7 +224,26 @@ steps:
           - Data retention: is there cleanup/purging logic for old customer data?
           - Cookie consent implementation check
 
-      16. Document EVERY finding with: severity (critical/high/medium/low), file path, line number, description, and recommended fix
+      PHASE 12 — OWASP ASVS v5.0 COMPLIANCE (Level 1 & Level 2)
+      16. Read the ASVS checklist file at `workflows/security-audit/asvs-v5-checklist.md` in the Antfarm directory.
+          For each ASVS category in the "STATIC ANALYSIS CHECKS" section, verify the applicable requirements against the codebase.
+          
+          IMPORTANT RULES:
+          - Only check L1 and L2 requirements (L3 is excluded)
+          - Skip requirements that don't apply to the detected stack (e.g., skip WebRTC if no WebRTC, skip OAuth if no OAuth)
+          - Skip V1.4 (Memory/Unmanaged Code) for managed languages (PHP, Python, JS, Ruby, Java)
+          - For each requirement checked, record: PASS, FAIL, or N/A
+          - Only report FAIL items as findings (with severity, file, line, description, ASVS ID)
+          - Map severity: L1 FAIL = HIGH, L2 FAIL = MEDIUM
+          - MD5 for checksums/cache keys is ACCEPTABLE (only flag for passwords/tokens/security-critical)
+          
+          Focus areas per stack:
+          - PHP/Laravel/Symfony/Shopware: V1 (encoding/injection), V6 (auth), V7 (session), V8 (authz), V13 (config), V14 (data protection)
+          - Node.js/Express: V1, V3 (frontend), V4 (API), V7, V11 (crypto), V13
+          - Vue/React/Frontend: V3 (frontend security), V3.5 (CSRF)
+          - Shopify themes: V3 (frontend), V12 (TLS)
+
+      17. Document EVERY finding with: severity (critical/high/medium/low), file path, line number, description, recommended fix, and ASVS ID where applicable
 
       Reply with:
       STATUS: done
@@ -236,7 +255,11 @@ steps:
       DEPENDENCY_COUNT: <total dependencies from SBOM>
       KNOWN_CVES: <number of known CVEs found in dependencies>
       LICENSE_ISSUES: <number of problematic licenses found>
-      FINDINGS: <detailed list of each vulnerability with severity, file, line, description, recommended fix>
+      ASVS_CHECKED: <number of ASVS requirements checked>
+      ASVS_PASSED: <number passed>
+      ASVS_FAILED: <number failed>
+      ASVS_NA: <number not applicable>
+      FINDINGS: <detailed list of each vulnerability with severity, file, line, description, recommended fix, ASVS ID where applicable>
     expects: "STATUS: done"
     max_retries: 2
     on_fail:
@@ -520,6 +543,15 @@ steps:
       **License Issues**: {{license_issues}}
       **SBOM File**: sbom-YYYY-MM-DD.json (CycloneDX format)
 
+      ## OWASP ASVS v5.0 Compliance (Level 1 & 2)
+      **Requirements Checked**: {{asvs_checked}}
+      **Passed**: {{asvs_passed}} ✅
+      **Failed**: {{asvs_failed}} ❌
+      **Not Applicable**: {{asvs_na}} ⏭️
+      **Compliance Rate**: <calculated: passed / (checked - na) * 100>%
+
+      ASVS failures are included in the findings above with their ASVS ID (e.g., [ASVS 1.2.4]).
+
       ## Audit Scope
       Phases completed (auto-detected based on stack):
       - [x] Dependency Auditing (composer audit, npm audit)
@@ -532,6 +564,7 @@ steps:
       - [x] Shopify Security (if applicable: Liquid XSS, webhook HMAC, third-party scripts)
       - [x] Infrastructure Config (Docker, web server, SSL)
       - [x] GDPR & Data Handling (PII logging, encryption, retention)
+      - [x] OWASP ASVS v5.0 Level 1 & 2 Compliance Check
 
       ## Audit Comparison
       **Before**: <from findings>
